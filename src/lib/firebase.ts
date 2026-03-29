@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore } from 'firebase/firestore';
+import { getFirestore, setLogLevel } from 'firebase/firestore';
 
 // In a real production app, these would be in .env.local
 // For this hackathon demo, we provide a mock or empty config if env vars are missing
@@ -15,5 +15,6 @@ const firebaseConfig = {
 // Initialize Firebase only if it hasn't been initialized already
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const db = getFirestore(app);
+setLogLevel('error'); // suppress verbose gRPC connection warnings
 
 export { app, db };

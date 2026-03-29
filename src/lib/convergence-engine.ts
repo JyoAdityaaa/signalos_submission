@@ -2,26 +2,28 @@
 // SignalOS — Convergence Engine
 // ──────────────────────────────────────────
 
-import { Signal, ConvergenceAlert } from './types';
+import { Signal, ConvergenceAlert, ThresholdSettings, DEFAULT_THRESHOLDS } from './types';
 
-const CONVERGENCE_WINDOW_DAYS = 7;
-const STALE_THRESHOLD_HOURS = 48;
 const MS_PER_DAY = 86400000;
 
 /**
- * Groups signals by stock, then checks for ≥2 distinct
- * signal types within a 7-day window.
+ * Groups signals by stock, then checks for ≥N distinct
+ * signal types within a configurable window.
  */
 export function findConvergences(
   signals: Signal[],
-  options: { filterStale?: boolean } = {}
+  options: { filterStale?: boolean; thresholds?: Partial<ThresholdSettings> } = {}
 ): ConvergenceAlert[] {
   const { filterStale = false } = options;
+  const thresholds = { ...DEFAULT_THRESHOLDS, ...options.thresholds };
+  const CONVERGENCE_WINDOW_DAYS = thresholds.windowDays;
+  const STALE_THRESHOLD_HOURS = thresholds.staleHours;
 
   let filtered = signals;
   if (filterStale) {
     const staleThreshold = Date.now() - STALE_THRESHOLD_HOURS * 3600000;
     filtered = signals.filter(s => s.lastSuccessTimestamp >= staleThreshold);
+    console.log(`🔍 [SignalOS] Convergence Engine: Filtered ${signals.length - filtered.length} stale signals. ${filtered.length} healthy signals remaining.`);
   }
 
   // Group by stock symbol
@@ -32,6 +34,8 @@ export function findConvergences(
     }
     grouped[signal.stockSymbol].push(signal);
   }
+  
+  console.log(`🔍 [SignalOS] Convergence Engine: Grouped signals for ${Object.keys(grouped).length} unique stocks.`);
 
   const alerts: ConvergenceAlert[] = [];
 
@@ -54,7 +58,12 @@ export function findConvergences(
 
       const uniqueTypes = new Set(windowSignals.map(s => s.signalType));
 
-      if (uniqueTypes.size >= 2) {
+      // Correlation dedup: if bulk_deal and insider_trading share the same buyer/insider,
+      // they are correlated — count as one source to avoid inflating confidence.
+      const deduped = deduplicateCorrelated(windowSignals);
+      const deduplicatedTypes = new Set(deduped.map((s: Signal) => s.signalType));
+
+      if (deduplicatedTypes.size >= thresholds.minSignalTypes) {
         // Avoid duplicate alerts for same stock
         const existingAlert = alerts.find(a => a.stockSymbol === symbol);
         if (!existingAlert) {
@@ -116,4 +125,30 @@ export function calculateConfidence(signals: Signal[]): number {
   else if (windowDays <= 7) score += 4;
 
   return Math.min(score, 100);
+}
+
+/**
+ * Removes correlated signals that share the same ultimate actor.
+ * If a bulk_deal and an insider_trading signal share the same buyer/insider name,
+ * they are not independent — keep only the higher-value one.
+ */
+export function deduplicateCorrelated(signals: Signal[]): Signal[] {
+  const result: Signal[] = [];
+  const seenActors = new Set<string>();
+
+  for (const signal of signals) {
+    const actor =
+      signal.metadata.buyerSeller?.trim().toLowerCase() ||
+      signal.metadata.insiderName?.trim().toLowerCase() ||
+      null;
+
+    if (actor && seenActors.has(actor)) {
+      // Same actor already represented — skip to avoid double-counting
+      continue;
+    }
+    if (actor) seenActors.add(actor);
+    result.push(signal);
+  }
+
+  return result;
 }
